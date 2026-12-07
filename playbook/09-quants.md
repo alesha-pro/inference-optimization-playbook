@@ -88,6 +88,29 @@ On 280B MoE models quantized to 2.3 bpw (`IQ2_XS` / `IQ2_XXS`) across 4x RTX 309
 
 On Ling-3.2-air (only 7 gated MLA layers vs 35 KDA linear-attention layers), switching 32K context from FP16 KV to INT8 KV saves only `102 MiB` (40 of 20,480 expert slots). Alternated quiet 1x RTX 3090 `--bench` runs measured zero speed gain: `69.1 / 69.2 tok/s` (FP16) vs `69.1 / 68.0 tok/s` (INT8), and `56.14` vs `56.18 tok/s` at 30K-filled context. Meanwhile INT8 KV flipped 3 of 4 greedy exactness hashes (`KL 0.0001-0.016`). Keep FP16 KV as the default on sparse-MLA hybrids and leave INT8 KV as an opt-in knob for maximum context length.
 
+## Non-uniform mixed `IQ2/IQ3` packs and broad Q8 decode limits (Qwen4-35B-A3B, 2026-12-06, `QP-19..20`)
+
+### 1. Non-uniform `GSQ-RCO-IQ3_XXS` vs uniform 4-bit GGUF (`QP-19`)
+
+On `Qwen4-35B-A3B` (35B/3B, 40 layers), the 14.03 GB ISTA-DASLab non-uniform pack `GSQ-RCO-IQ3_XXS` scored `8.369 PPL` on a 5-segment eval, beating the 23.0 GB `UD-Q4_K_XL` (`8.538 PPL`) while freeing ~9 GB on a single 24 GB RTX 3090 for 256K INT8 KV, a 213 MiB DFlash 2 drafter, and 16-24 batching slots (`SD-20`). It also cut per-token T=1 weight traffic from `2.509 GB` (`UD-IQ4_XS`: `1.964 GB` dense + `0.545 GB` routed) to `2.098 GB` (`1.720 GB` dense + `0.378 GB` routed), lowering the peak-bandwidth floor from `2.68 ms` to `2.24 ms`.
+
+The trap of non-uniform packs is kernel coverage: `GSQ-RCO-IQ3_XXS` spreads 5 signed low-bit formats across 39/40 expert down layers (`1 IQ2_XXS, 1 IQ2_XS, 4 IQ2_S, 4 IQ3_XXS, 30 IQ3_S`) plus 1 `IQ1_M` gate/up layer. Missing any one format in the fused prefill path silently drops the whole layer to FP16 dequant fallback (`pp8192` collapsed to `1,857 tok/s` until all 5 fused INT8 TC down kernels were added, reaching `4,594-5,021 tok/s`, `PF-23`).
+
+### 2. Broad single-plane Q8 `__dp4a` decode fails the 2K KL gate (`QP-20`, stopped)
+
+On `qwen4moe` (`sm86/decode-v2-dp4a-moe`, commit `a54c46f24717`, 1x RTX 3090, 200 greedy tokens), we tested whether `__dp4a` `moe_down` and broad single-plane Q8 activation quantization (`MAYA_Q4_GPU_DECODE_Q8=1`) could push resident plain decode from `104-112 tok/s` toward `200 tok/s`:
+
+| Candidate (`p2048`, 1x 3090) | `UD` `off` / `mtp` / `on` | `GSQ` `off` / `mtp` / `on` | `short24` mean KL vs FP32 | `p2048` mean KL vs FP32 |
+|---|---|---|---|---|
+| Baseline fast (`46a2f1ed`) | `103.9 / 103.5 / 103.4` | `112.4 / 162.9 / 213.1` | `0.00101` (UD) / `0.00044` (GSQ) | `0.16387` (UD) / `0.10324` (GSQ) |
+| Default `dp4a` `moe_down` | `109.0 / 106.3 / 106.2` | `115.5 / 161.8 / 203.5` (`-4.5%`) | identical to baseline fast | identical to baseline fast |
+| Broad Q8 (`DECODE_Q8=1`) | `115.3 / 120.5 / 120.3` | `123.5 / 163.7 / 192.3` | `0.00367` (UD) / `0.00333` (GSQ) | `0.18572` (UD) / `0.21729` (GSQ) |
+
+Two lessons stopped the branch from merging into `main`:
+
+1. **Bandwidth floor + activation quant overhead:** With `2.10-2.51 GB/tok` of weights (`2.24-2.68 ms` theoretical floor) and `0.34 ms/tok` spent quantizing activations under broad Q8 (`+0.10-0.19 ms/tok` over baseline), `200 tok/s` plain decode is unreachable by integer dot products alone, and default `dp4a` `moe_down` regressed `GSQ` `p2048 on` by `-4.5%` at identical draft acceptance.
+2. **Short-prompt KL hides 2K accumulation on 40-layer GDN+QSA:** At `short24`, broad Q8 looked safe (`mean KL = 0.0033-0.0037`). At `p2048` over 200 tokens, mean KL jumped ~50x to `0.186-0.217` (`0.120-0.172` vs baseline fast). Disabling accelerated prefill dropped row-0 KL to `4e-11`, yet 200-row mean KL stayed `0.0476` (UD) and `0.1010` (GSQ), proving the drift accumulates across decode steps. Revisit only with two-limb / higher-precision residual planes or narrowly scoped non-sensitive projections.
+
 ## Transfer checklist
 
 1. Count experts in VRAM for each candidate quant at your context, KV precision and drafter. Use [01](01-cost-model.md) to turn that into misses.

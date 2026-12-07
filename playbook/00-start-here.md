@@ -1,6 +1,6 @@
 # Start here: the map
 
-This playbook is a record of experiments on 7 models. They behaved differently: a static hot set that worked on one model was no better than random on another, and the cheapest way to serve a miss flipped between models on the same hardware. So this is a map, and the first job is to find where you are on it.
+This playbook is a record of experiments on 8 models. They behaved differently: a static hot set that worked on one model was no better than random on another, and the cheapest way to serve a miss flipped between models on the same hardware. So this is a map, and the first job is to find where you are on it.
 
 For every trick the chapters say what the problem was, what changed, what the control showed, and when the test is worth repeating. The numbers belong to a specific model, engine and rig ([cases/README.md](../cases/README.md)). For transfer, what matters most is being able to reproduce the original bottleneck on your setup.
 
@@ -20,7 +20,7 @@ There is no fixed order of chapters. 2 different models will take 2 different ro
 
 Compare the tensor sizes with VRAM minus KV, buffers and the drafter.
 
-- **It fits on 1 card** (`#in-vram #1gpu`). There are no misses, the time is the constant part. Go to the drafter ([08](08-speculative-decoding.md)), the output head ([13](13-output-head.md)) and sessions ([11](11-sessions-and-prompt-cache.md)). This playbook has little data of its own for this regime.
+- **It fits on 1 card** (`#in-vram #1gpu`). There are no misses, the time is the constant part. Go to resident kernel fusion ([03](03-expert-profile-and-placement.md)), prefill kernels ([07](07-prefill.md)), the drafter ([08](08-speculative-decoding.md)), quants ([09](09-quants.md)), the output head ([13](13-output-head.md)) and sessions ([11](11-sessions-and-prompt-cache.md)). Closest cases: Inkling 2 Mini and Qwen4-35B-A3B.
 - **It fits across several cards** (`#in-vram #multi-gpu`). Tensor parallel first, then the exchange between cards ([05](05-multi-gpu.md)), then the drafter. Closest case: GLM-5.3-Flash at 2.05 bpw.
 - **It does not fit** (`#offload`). Part of the experts go to RAM. Continue with the next question.
 

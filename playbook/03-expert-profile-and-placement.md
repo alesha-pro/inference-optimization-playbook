@@ -129,6 +129,17 @@ What did not pay: skipping V reads where all of a step's attention weights are t
 
 Profile after these (4K deep, FP8 cache, graph off): 8.34 ms of kernels a token, 781 launches. Dense Q8 2.54 ms (head ~0.6), NVFP4 experts 2.29, Q8 experts of layers 20-23 0.46, attention residuals 0.75, attention 0.66, loop gates 0.53. Weights read a token: 3.7 GB, so the memory floor is about 4.6 ms.
 
+## Resident decode fusion and paired verify on Ampere (Qwen4-35B-A3B, 2026-12-06, `PL-25`)
+
+On `Qwen4-35B-A3B` (`qwen4moe`, PR `#1579`, 1x RTX 3090, Q8 KV, CUDA Graphs), all 10,240 experts fit in VRAM (`UD-IQ4_XS` or `GSQ-RCO-IQ3_XXS`). Once expert residency is 100%, Nsight Systems graph profiles show dense projections (`4.09 ms/tok` on UD, `3.98 ms/tok` on GSQ) outweighing routed MoE (`2.06 ms/tok` on UD, `1.56 ms/tok` on GSQ), with theoretical peak bandwidth flooring T=1 weight reads at `2.68 ms` (UD: `1.964 GB` dense + `0.545 GB` active experts) and `2.24 ms` (GSQ: `1.720 GB` + `0.378 GB`).
+
+| Change (`sm_86`, clean-room) | Result |
+|---|---|
+| Fast `sm_86` routed gate/up + GDN `gemv` + shared-weight paired verify columns (`T=1..8`) | Routed gate/up `3.52 -> 1.21 ms/tok`, GDN `gemv` `6.64 -> 4.32 ms/tok`; paired `T=2` weight reuse adds only `2.4-13.0%` over `T=1` (`Q5_K` GDN `1.066x`, `IQ4_XS` GDN `1.024x`, `Q8_0` SSM-out `1.130x`, `Q6_K` head `1.130x`, micro) |
+| Register-resident 128-thread `hc_mix_rank256` with factored scale, 1-warp zero-barrier router shuffle, GDN fast math, QSA score/tail fast paths, warp `attn_prep_fast`, 16-token split-K `attn_fast` | Plain `p2048` decode `68.6 -> 108.0 tok/s` (`UD-IQ4_XS`) and `89.8 -> 114.9` (`GSQ-RCO-IQ3_XXS`); `p2048` `mtp+lookup` `63.7 -> 176.0` (UD) and `96.5 -> 220.1 tok/s` (GSQ), bit-exact `off == mtp == on` |
+
+On resident models, non-GEMV kernel cleanup (HC mix, router, GDN, attention prep, split-K) gave larger end-to-end speculative gains (`UD on` `157.8 -> 176.0`, `GSQ on` `213.9 -> 220.1 tok/s`, zero regressions) than aggressive `dp4a` `moe_down` rewrites that regressed GSQ `on` (`QP-20`, [09](09-quants.md)).
+
 ## Transfer checklist
 
 1. Record picks on your real load, prefill and decode separately.

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-07
+
+- Added `Qwen4-35B-A3B` on 1x RTX 3090 across Strata (`6328e2f1e`) and Project Maya `qwen4moe` (merged upstream PR `#1579`): 10 ledger rows (`PL-25`, `PF-23..27`, `SD-19..20`, `QP-19..20`), sections in chapters 03, 07, 08, 09, 15, updated map (`00-start-here.md`), and `cases/qwen4-35b-a3b.md`. Documented 5 fused INT8 TC signed `IQ2/IQ3` prefill down kernels for non-uniform `GSQ-RCO` packs (`pp8192` `2,248 -> 5,021 tok/s` live), clean-room Ampere `sm_86` grouped MoE / FP22 dense GEMM / chunked WY GDN / TC QSA prefill (`pp8192` `1,460 -> 3,294 tok/s`), resident decode fusion + exact `off == mtp == on` speculative parity (`p2048 on` up to `176.0` UD / `220.1 tok/s` GSQ), single-card DFlash 2 + continuous batching, and negative results (`cp.async`-staged down loads in `IQ3_S` TC prefill, broad single-plane Q8 decode blowing 2K KL to `0.186-0.217` despite clean 24-token KL). Total hypotheses: 148 across 8 model cases.
+
 ## 2026-11-26
 
 - Updated Ling-3.2-air (`maya-ling`, PR `#1224` Wave 2-3): 4-GPU resident `pf_pipe_x` stage pipelining (32K FP16-KV prefill `2,230 -> 5,439 tok/s`), resident identity expert-slot order guard (`KL 5.399 -> 0.1229`), cold-cache `cgroup v2` buffered vs `O_DIRECT` NVMe expert streaming (`+45-92%` buffered; Linux `>= 6.8` `tmpfs` `O_DIRECT` CI trap), cross-GPU stage boundary norm-fusion parity (`--repeatable` / `--lane-parity`), sparse-MLA FP16 vs INT8 KV (`PL-24`), and final `0b14d202` baselines, `.lingrp` restore points, and `--drafting auto`.

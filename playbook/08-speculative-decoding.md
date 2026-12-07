@@ -139,6 +139,25 @@ The verify window decides the gain, not the acceptance alone. With all experts i
 
 In the final PR `#1224` (`0b14d202`) FP16-KV serving profile, `--drafting auto` pairs adaptive `blk.42` MTP with suffix lookup on repeating spans while staying off when `--spec-k 0` is requested (`105.4` and `124.4 tok/s` plain decode on 2x and 4x RTX 3090). All 8/12/16 GB VRAM emulations kept trunk start-plans invariant whether MTP was enabled or disabled.
 
+## Exact speculative verify parity and single-card DFlash 2 (Qwen4-35B-A3B, 2026-12-06, `SD-19..20`)
+
+### 1. Fixing silent speculative divergence under CUDA Graphs (Maya `qwen4moe`, PR `#1579`, `SD-19`)
+
+On stock `qwen4moe` `main` (`2d09df1a`), `--drafting mtp` and `--drafting on` (`mtp+lookup`) diverged from `--drafting off` at tokens 28-152, turning speculation into a hidden numeric change while barely beating plain decode (`UD` `p2048`: `68.6` off vs `70.1` mtp vs `63.7 tok/s` on).
+
+Enforcing fixed per-column reduction order and paired-column weight sharing (`T=1..8`, where `T=2` reads one compressed weight tile for two columns at `1.024-1.130x` the cost of `T=1`) together with resident decode fusion (`PL-25`) fixed both correctness and speed:
+
+- All 12 `--serve` cases (`UD-IQ4_XS` and `GSQ-RCO-IQ3_XXS`, 24 and 2048 prompts, 200 greedy tokens each) produced SHA-256 bit-identical 248,320-logit matrices across `off`, `mtp`, and `on`, passing 48 verify-window checks with 0 CUDA Graph capture errors.
+- `UD-IQ4_XS` `p2048` rose from `68.6 / 70.1 / 63.7` to **`108.0` (`off`) / `154.3` (`mtp`) / `176.0 tok/s` (`on`)**.
+- `GSQ-RCO-IQ3_XXS` `p2048` rose from `89.8 / 92.1 / 96.5` to **`114.9` (`off`) / `175.0` (`mtp`) / `220.1 tok/s` (`on`)**.
+
+### 2. Single-card DFlash 2 + continuous batching enabled by non-uniform quantization (Strata, `SD-20`)
+
+Shrinking `Qwen4-35B-A3B` from `23.0 GB` (`UD-Q4_K_XL`) to `14.03 GB` (`GSQ-RCO-IQ3_XXS`, better 5-segment PPL `8.369` vs `8.538`) freed ~9 GB on a single 24 GB RTX 3090. That headroom fit all 10,240 experts, full 256K INT8 KV, a `213 MiB` DFlash 2 drafter, and 16-24 continuous batching slots simultaneously while CPU vision (`strata-vision`, `0.59 s`) used `0 MiB` VRAM:
+
+- **Single-stream (1x RTX 3090, DFlash 2):** `265 tok/s` prose, `298` code, `409` JSON, `981` JSON edit, `1,004 tok/s` agentic code edit (`264-952` at 256K).
+- **Continuous batching (same binary, no speculation across slots):** `506 tok/s` at 16 slots (INT8 KV) and `550 tok/s` at 24 slots on 1 card, scaling to `1,026 tok/s` on 2x RTX 3090 (`1,072` on `UD-IQ4_XS`).
+
 ## Transfer checklist
 
 1. Fit the verify cost per width on your engine and placement. Include the miss term if experts are offloaded.
